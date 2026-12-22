@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Výrobná linka</title>
+<meta name="claude:search" content="Hra o výrobnej linke s pohľadom zhora. Hráč ako operátor dopĺňa komponenty, opravuje poruchy, balí diely a objednáva materiál v šiestich cellách.">
+<style>
+:root{color-scheme:light;--bg:#e4e7e5;--box:#fff;--ink:#17242b;--line:#8a979d;--ok:#1f7a4d;--low:#a86b00;--err:#c22f2f;--btn:#1d5f8f}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#182126;--box:#232f36;--ink:#e8eef0;--line:#5c6b73;--ok:#4cc587;--low:#e9ac3c;--err:#ff6b6b;--btn:#4a9bd1}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#182126;--box:#232f36;--ink:#e8eef0;--line:#5c6b73;--ok:#4cc587;--low:#e9ac3c;--err:#ff6b6b;--btn:#4a9bd1}
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif}
+/* Zvislé rozloženie: cella pod cellou, veľké tlačidlá pre prst */
+body{font-size:16px}
+header,main{max-width:520px;margin:auto;padding:8px 12px}
+header{position:sticky;top:env(safe-area-inset-top,0px);background:var(--bg);z-index:1}
+button,input{font:inherit;color:inherit}
+button{background:var(--box);border:2px solid var(--line);border-radius:8px;padding:10px;min-height:48px}
+.row,.grid{display:grid;gap:8px;margin-top:8px}
+.row{grid-auto-flow:column;grid-auto-columns:1fr}
+.grid{grid-template-columns:repeat(3,1fr)}
+.values b{display:block;font-size:30px}
+.on{background:var(--btn);border-color:var(--btn);color:#fff}
+.card{background:var(--box);border-left:8px solid var(--ok);border-radius:8px;padding:8px;margin-bottom:12px}
+.info{width:100%;text-align:left;border:0;padding:4px}
+.add{border-color:var(--btn)}
+.add.low{border-color:var(--low);border-width:4px}
+.card.low{border-color:var(--low)}.card.err{border-color:var(--err)}.card.wait{border-color:var(--line)}
+.add.busy{opacity:.6}
+#store button{width:100%;margin-bottom:8px;text-align:left}
+summary{padding:12px 0}
+label{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:8px 0}
+input{width:90px;padding:8px;background:var(--box);border:1px solid var(--line)}
+</style>
+</head>
+<body>
+<header>
+  <div class="row values"><span>Actual value<b id="actual"></b></span><span>Nominal value<b id="nominal"></b></span></div>
+  <div id="score"></div><div id="msg">Dopĺňaj komponenty. Na poruchu ťukni na cellu.</div>
+  <nav class="row"><button data-tab="line" class="on">Linka</button><button data-tab="warehouse">Sklad</button><button data-tab="config">Nastavenia</button></nav>
+</header>
+<main id="line"><div id="board"></div><div class="row"><button id="pause">Pauza</button><button id="reset">Nová zmena</button></div></main>
+<main id="warehouse" hidden><p>Cell 5: objednávky komponentov</p><div id="store"></div></main>
+<main id="config" hidden><div id="settings"></div></main>
+<script>
+// Definície cell: názov, umiestnenie, tlačidlá "doplniť" (podľa nákresu) a poruchy
+const COMMON=['Chýbajúci materiál','Chyba naloženia','Chybné diely','Zaseknuté komponenty','Porucha robota','Chyba merania','Výmena náradia'];
+const DEF=[
+ {name:'Nakladanie',comps:['A1','B2','C3'],faults:['Robot nabúral','Zaseknutý nosič','Chyba materiálu','Porucha snímača']},
+ {name:'Montáž FGH',comps:['D4','E5'],faults:['Zaseknuté komponenty','Zaseknutý transport','Chýbajúce komponenty','Chybný diel','Porucha merania','Výmena náradia','Porucha robota']},
+ {name:'Meranie FGH',comps:['F6','G7'],faults:COMMON},
+ {name:'Montáž DXH',comps:['H8','I9','J10','K11','L12'],faults:COMMON},
+ {name:'Meranie, EOL',comps:['M13','N14'],faults:[...COMMON,'Upchatie na výstupe']}
+];
+
+// Predvolené nastavenia, ktoré sa dajú meniť pre každú cellu zvlášť
+const defaults=()=>({pack:50,delivery:15,calib:100,cells:DEF.map(d=>({
+  out:1,cycle:3,fault:2,bad:2,
+  comps:d.comps.map(()=>({load:20,time:3,order:100}))}))});
+
+// Načítanie uložených nastavení; pri chybe sa použijú predvolené
+let set=defaults();
+try{const s=JSON.parse(localStorage.getItem('linka'));if(s&&s.cells)set=s}catch(e){}
+const save=()=>{try{localStorage.setItem('linka',JSON.stringify(set))}catch(e){}};
+
+const $=id=>document.getElementById(id);
+let G,paused=false;
+
+// Vytvorí nový stav zmeny
+function newGame(){
+  G={packs:0,scrap:0,packed:0,done:0,t:0,nom:0,cells:DEF.map(d=>({
+    stock:d.comps.map(()=>10),loading:d.comps.map(()=>0),
+    store:d.comps.map(()=>200),coming:d.comps.map(()=>0),
+    buf:0,bad:0,prog:0,batch:null,fault:null,fix:0,calib:0}))};
+}
+
+// Zobrazí krátku správu pre hráča
+const say=t=>$('msg').textContent=t;
+
+// Posunie jednu cellu o jednu sekundu
+function step(i){
+  const c=G.cells[i],s=set.cells[i],prev=G.cells[i-1];
+  // dokončovanie doplnení a dodávok beží aj počas poruchy
+  c.loading.forEach((t,k)=>{
+    if(t>0&&--c.loading[k]===0){
+      const n=Math.min(s.comps[k].load,c.store[k]);c.stock[k]+=n;c.store[k]-=n;
+    }
+    if(c.coming[k]>0&&--c.coming[k]===0)c.store[k]+=s.comps[k].order;
+  });
+  if(c.fix>0){if(--c.fix===0)c.fault=null;return}
+  if(c.fault)return;
+  if(i===2&&c.calib>=set.calib){c.fault='Kalibrácia meradiel';return}
+  if(!c.batch){
+    // cyklus sa začne len s materiálom, dielmi z predošlej celly a miestom na výstupe
+    const n=s.out;
+    if(c.stock.some(v=>v<n)||(prev&&prev.buf<n)||c.buf+n>Math.max(20,n*3))return;
+    c.stock=c.stock.map(v=>v-n);
+    let bad=0;
+    if(prev){
+      // chybné diely sa prenášajú v pomere, v akom sú v zásobníku
+      bad=Math.round(prev.bad*n/prev.buf);prev.buf-=n;prev.bad-=bad;
+    }
+    c.batch={n,bad};c.prog=0;
+  }
+  if(Math.random()*100<s.fault){c.fault=DEF[i].faults[Math.floor(Math.random()*DEF[i].faults.length)];return}
+  if(++c.prog<s.cycle)return;
+  let {n,bad}=c.batch;
+  for(let j=bad;j<n;j++)if(Math.random()*100<s.bad)bad++;
+  // cell 2 a 4 merajú, preto chybné diely vyradia
+  if(i===2||i===4){G.scrap+=bad;n-=bad;bad=0}
+  if(i===2)c.calib+=c.batch.n;
+  c.buf+=n;c.bad+=bad;c.batch=null;
+}
+
+// Cell 5 balí hotové diely z cell 4
+function tick(){
+  if(paused)return;
+  for(let i=4;i>=0;i--)step(i);
+  // nominál: výroba bez porúch a prestojov
+  const fill=set.cells.reduce((a,s)=>a+s.cycle,0); // čas, kým prvý diel prejde celou linkou
+  if(++G.t===fill)G.nom+=set.cells[4].out;
+  else if(G.t>fill)G.nom+=1/tact();
+  const last=G.cells[4];
+  G.packed+=last.buf;G.done+=last.buf;last.buf=0;
+  while(G.packed>=set.pack){G.packed-=set.pack;G.packs++}
+  draw();
+}
+
+// Takt (sekundy na kus) určuje najpomalšia cella
+const tact=()=>Math.max(...set.cells.map(s=>s.cycle/s.out));
+
+// Vytvorí prvok a vloží ho do rodiča
+function make(tag,cls,parent,fn){
+  const e=document.createElement(tag);e.className=cls;if(fn)e.onclick=fn;parent.append(e);return e;
+}
+
+// Vykreslenie linky zvisle: cell 0 hore, cell 5 dole
+const views=DEF.map((d,i)=>{
+  const card=make('div','card',$('board'));
+  const info=make('button','info',card,()=>{
+    const c=G.cells[i];
+    if(!c.fault||c.fix)return;
+    c.fix=c.fault==='Výmena náradia'?6:4; // výmena náradia trvá dlhšie
+    if(c.fault.startsWith('Kalibrácia'))c.calib=0;
+    say('Cell '+i+': riešim '+c.fault.toLowerCase());draw();
+  });
+  const grid=make('div','grid',card);
+  const adds=d.comps.map((_,k)=>make('button','add',grid,()=>{
+    const c=G.cells[i];
+    if(c.loading[k])return;
+    if(!c.store[k])return say('Sklad je prázdny, objednaj materiál v cell 5.');
+    c.loading[k]=set.cells[i].comps[k].time;draw();
+  }));
+  return {card,info,adds};
+});
+const pack=make('div','card wait',$('board'));
+
+// Riadky skladu s tlačidlom objednávky pre každý komponent
+const orders=[];
+DEF.forEach((d,i)=>d.comps.forEach((name,k)=>{
+  const b=make('button','',$('store'),()=>{if(!G.cells[i].coming[k]){G.cells[i].coming[k]=set.delivery;draw()}});
+  orders.push({b,i,k,name});
+}));
+
+// Prekreslí hodnoty a farby podľa stavu
+function draw(){
+  G.cells.forEach((c,i)=>{
+    const s=set.cells[i],v=views[i];
+    const empty=c.stock.some(n=>n<s.out),low=c.stock.some(n=>n<s.out*5);
+    const state=c.fault?'err':low?'low':c.batch?'':'wait';
+    v.card.className='card '+state;
+    v.info.innerHTML=`<b>Cell ${i}: ${DEF[i].name}</b> (zásobník ${c.buf})<br>${c.fault?(c.fix?'Opravujem '+c.fix+' s':'<b>'+c.fault+'</b>, ťukni a oprav'):empty?'Chýba materiál':c.batch?'Vyrába':'Čaká'}`;
+    v.adds.forEach((b,k)=>{
+      b.className='add'+(c.loading[k]?' busy':c.stock[k]<s.out*5?' low':'');
+      b.innerHTML=`<b>${DEF[i].comps[k]}</b><br>`+(c.loading[k]?'dopĺňam '+c.loading[k]+' s':c.stock[k]+' ks +');
+    });
+  });
+  pack.innerHTML=`<b>Cell 5</b><br>Balenie<br>V krabici: ${G.packed}/${set.pack}<br>Balenia: ${G.packs}`;
+  orders.forEach(({b,i,k,name})=>{
+    const c=G.cells[i];
+    b.textContent=`${name} (cell ${i}): ${c.store[k]} ks, ${c.coming[k]?'príde o '+c.coming[k]+' s':'objednať'}`;
+  });
+  $('actual').textContent=G.done+' ks';
+  $('nominal').textContent=Math.floor(G.nom+1e-9)+' ks'; // rezerva kvôli desatinným súčtom
+  $('score').textContent=`TT ${+tact().toFixed(2)} s/ks, balenia: ${G.packs}, nepodarky: ${G.scrap}`;
+}
+
+// Formulár nastavení; každá hodnota sa hneď uloží
+function field(parent,text,obj,key,min){
+  const l=document.createElement('label'),n=document.createElement('input');
+  l.textContent=text;n.type='number';n.min=min;n.value=obj[key];
+  n.onchange=()=>{obj[key]=Math.max(min,Math.round(+n.value||0));n.value=obj[key];save();draw()};
+  l.append(n);parent.append(l);
+}
+function buildSettings(){
+  const root=$('settings');root.innerHTML='';
+  field(root,'Veľkosť balenia (ks)',set,'pack',1);
+  field(root,'Dodanie objednávky (s)',set,'delivery',1);
+  field(root,'Kalibrácia po (ks)',set,'calib',1);
+  set.cells.forEach((s,i)=>{
+    const d=document.createElement('details');
+    d.innerHTML=`<summary>Cell ${i}: ${DEF[i].name}</summary>`;root.append(d);
+    field(d,'Výstup dielov na cyklus',s,'out',1);
+    field(d,'Čas cyklu (s)',s,'cycle',1);
+    field(d,'Poruchovosť (% za sekundu)',s,'fault',0);
+    field(d,'Zlé diely (%)',s,'bad',0);
+    s.comps.forEach((c,k)=>{
+      const id=DEF[i].comps[k];
+      field(d,`${id}: ks na klik`,c,'load',1);
+      field(d,`${id}: čas doplnenia (s)`,c,'time',1);
+      field(d,`${id}: ks v objednávke`,c,'order',1);
+    });
+  });
+  const r=document.createElement('button');r.textContent='Obnoviť predvolené';
+  r.onclick=()=>{set=defaults();save();buildSettings();draw()};root.append(r);
+}
+
+$('pause').onclick=e=>{paused=!paused;e.target.textContent=paused?'Pokračovať':'Pauza'};
+$('reset').onclick=()=>{newGame();draw()};
+// Prepínanie kariet Linka, Sklad a Nastavenia
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('[data-tab]').forEach(o=>{o.classList.toggle('on',o===b);$(o.dataset.tab).hidden=o!==b});
+  scrollTo(0,0);
+});
+newGame();buildSettings();draw();
+setInterval(tick,1000);
+</script>
+</body>
+</html>
