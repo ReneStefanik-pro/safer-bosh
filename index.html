@@ -6,7 +6,7 @@
 <title>Výrobná linka</title>
 <meta name="claude:search" content="Hra o výrobnej linke s pohľadom zhora. Hráč ako operátor dopĺňa komponenty, opravuje poruchy, balí diely a objednáva materiál v šiestich cellách.">
 <style>
-:root{color-scheme:light;--bg:#e4e7e5;--box:#fff;--ink:#17242b;--line:#8a979d;--ok:#1f7a4d;--low:#a86b00;--err:#c22f2f;--btn:#1d5f8f}
+:root{color-scheme:light;--bg:#E3B65C;--box:#fff;--ink:#17242b;--line:#8a979d;--ok:#1f7a4d;--low:#a86b00;--err:#c22f2f;--btn:#1d5f8f}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#182126;--box:#232f36;--ink:#e8eef0;--line:#5c6b73;--ok:#4cc587;--low:#e9ac3c;--err:#ff6b6b;--btn:#4a9bd1}}
 :root[data-theme="dark"]{color-scheme:dark;--bg:#182126;--box:#232f36;--ink:#e8eef0;--line:#5c6b73;--ok:#4cc587;--low:#e9ac3c;--err:#ff6b6b;--btn:#4a9bd1}
 :root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
@@ -22,12 +22,23 @@ button{background:var(--box);border:2px solid var(--line);border-radius:8px;padd
 .grid{grid-template-columns:repeat(3,1fr)}
 .values b{display:block;font-size:30px}
 .on{background:var(--btn);border-color:var(--btn);color:#fff}
-.card{background:var(--box);border-left:8px solid var(--ok);border-radius:8px;padding:8px;margin-bottom:12px}
-.info{width:100%;text-align:left;border:0;padding:4px}
-.add{border-color:var(--btn)}
+/* Nákres otočený o 90°: dva stĺpce tlačidiel vľavo, štvorcová cella, jeden stĺpec vpravo */
+.station{display:grid;grid-template-columns:repeat(2,minmax(0,1fr)) 128px minmax(0,1fr);gap:6px;align-items:center;margin-bottom:14px}
+.cell{width:128px;height:128px;padding:4px;border:5px solid var(--ok);border-radius:4px;font-size:12px;line-height:1.25;overflow:hidden}
+.cell.low{border-color:var(--low)}.cell.err{border-color:var(--err)}.cell.wait{border-color:var(--line)}
+.add{border-color:var(--btn);padding:4px;height:60px;font-size:13px}
 .add.low{border-color:var(--low);border-width:4px}
-.card.low{border-color:var(--low)}.card.err{border-color:var(--err)}.card.wait{border-color:var(--line)}
 .add.busy{opacity:.6}
+button:disabled{opacity:.45}
+select{font:inherit;color:inherit;background:var(--box);border:1px solid var(--line);padding:8px}
+/* Operátor, poradie úloh a úvodná obrazovka */
+#board{position:relative}
+#ball{position:absolute;left:-15px;top:-15px;width:30px;height:30px;border-radius:50%;border:3px solid var(--ink);box-sizing:border-box;color:#fff;font:bold 14px/24px system-ui;text-align:center;pointer-events:none}
+[data-q]{outline:3px dashed var(--btn);outline-offset:1px}
+#start{position:fixed;inset:0;z-index:20;overflow:auto;background:var(--bg);padding:calc(env(safe-area-inset-top,0px) + 16px) 16px 24px}
+#start[hidden]{display:none}
+#start>div{max-width:480px;margin:auto}
+#start button{width:100%;margin-top:8px}
 #store button{width:100%;margin-bottom:8px;text-align:left}
 summary{padding:12px 0}
 label{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:8px 0}
@@ -35,6 +46,13 @@ input{width:90px;padding:8px;background:var(--box);border:1px solid var(--line)}
 </style>
 </head>
 <body>
+<div id="start"><div>
+  <h1>Výrobná linka</h1>
+  <p id="about"></p>
+  <ul><li>Ťukni na komponent (A1, B2…) a operátor ho príde doplniť.</li><li>Červená cella má poruchu. Ťukni na ňu a operátor ju opraví.</li><li>Materiál do skladu objednáš v karte Sklad.</li><li>Plnú paletu zabalíš v cell 5. Počas balenia sa nedá robiť nič iné.</li><li>Farby: zelená beží, žltá dochádza materiál, červená porucha, sivá čaká.</li></ul>
+  <div id="choose"></div>
+  <button id="go" class="on">Začať zmenu</button><button id="toConfig">Nastavenia</button>
+</div></div>
 <header>
   <div class="row values"><span>Actual value<b id="actual"></b></span><span>Nominal value<b id="nominal"></b></span></div>
   <div id="score"></div><div id="msg">Dopĺňaj komponenty. Na poruchu ťukni na cellu.</div>
@@ -42,36 +60,42 @@ input{width:90px;padding:8px;background:var(--box);border:1px solid var(--line)}
 </header>
 <main id="line"><div id="board"></div><div class="row"><button id="pause">Pauza</button><button id="reset">Nová zmena</button></div></main>
 <main id="warehouse" hidden><p>Cell 5: objednávky komponentov</p><div id="store"></div></main>
-<main id="config" hidden><div id="settings"></div></main>
+<main id="config" hidden><button id="back">Späť na úvod</button><div id="settings"></div></main>
 <script>
 // Definície cell: názov, umiestnenie, tlačidlá "doplniť" (podľa nákresu) a poruchy
 const COMMON=['Chýbajúci materiál','Chyba naloženia','Chybné diely','Zaseknuté komponenty','Porucha robota','Chyba merania','Výmena náradia'];
 const DEF=[
- {name:'Nakladanie',comps:['A1','B2','C3'],faults:['Robot nabúral','Zaseknutý nosič','Chyba materiálu','Porucha snímača']},
- {name:'Montáž FGH',comps:['D4','E5'],faults:['Zaseknuté komponenty','Zaseknutý transport','Chýbajúce komponenty','Chybný diel','Porucha merania','Výmena náradia','Porucha robota']},
- {name:'Meranie FGH',comps:['F6','G7'],faults:COMMON},
- {name:'Montáž DXH',comps:['H8','I9','J10','K11','L12'],faults:COMMON},
- {name:'Meranie, EOL',comps:['M13','N14'],faults:[...COMMON,'Upchatie na výstupe']}
+ {name:'Nakladanie',comps:['A1','B2','C3'],pos:[[1,2],[2,2],[3,1]],faults:['Robot nabúral','Zaseknutý nosič','Chyba materiálu','Porucha snímača']},
+ {name:'Montáž FGH',comps:['D4','E5'],pos:[[1,1],[2,1]],faults:['Zaseknuté komponenty','Zaseknutý transport','Chýbajúce komponenty','Chybný diel','Porucha merania','Výmena náradia','Porucha robota']},
+ {name:'Meranie FGH',comps:['F6','G7'],pos:[[1,1],[2,1]],faults:COMMON},
+ {name:'Montáž DXH',comps:['H8','I9','J10','K11','L12'],pos:[[1,1],[2,1],[1,2],[2,2],[4,1]],faults:COMMON},
+ {name:'Meranie, EOL',comps:['M13','N14'],pos:[[1,1],[2,1]],faults:[...COMMON,'Upchatie na výstupe']}
 ];
 
 // Predvolené nastavenia, ktoré sa dajú meniť pre každú cellu zvlášť
-const defaults=()=>({pack:50,delivery:15,calib:100,cells:DEF.map(d=>({
-  out:1,cycle:3,fault:2,bad:2,
-  comps:d.comps.map(()=>({load:20,time:3,order:100}))}))});
+// Úrovne poruchovosti 1 až 5 v percentách za sekundu
+const LEVELS=[0.5,1,2,5,9];
+// Hodnoty komponentov: [ks na klik, čas doplnenia v s, ks v objednávke]
+const COMP={A1:[130,3,700],B2:[48,2,500],C3:[100,5,2000],D4:[400,3,800],E5:[600,6,1500],F6:[1000,5,3000],G7:[700,5,2000],
+  H8:[300,5,1000],I9:[300,5,1000],J10:[300,5,1000],K11:[300,5,1000],L12:[300,4,900],M13:[800,4,2000],N14:[500,5,2000]};
+// Predvolené nastavenie linky (platí na každom novom zariadení)
+const defaults=()=>({op:0,speed:300,shift:3500,pack:500,delivery:15,calib:500,cells:DEF.map(d=>({
+  out:5,cycle:1,level:1,bad:1,
+  comps:d.comps.map(n=>{const [load,time,order]=COMP[n];return {load,time,order}})}))});
 
 // Načítanie uložených nastavení; pri chybe sa použijú predvolené
 let set=defaults();
-try{const s=JSON.parse(localStorage.getItem('linka'));if(s&&s.cells)set=s}catch(e){}
-const save=()=>{try{localStorage.setItem('linka',JSON.stringify(set))}catch(e){}};
+try{const s=JSON.parse(localStorage.getItem('linka3'));if(s&&s.cells)set={...defaults(),...s}}catch(e){}
+const save=()=>{try{localStorage.setItem('linka3',JSON.stringify(set))}catch(e){}};
 
 const $=id=>document.getElementById(id);
-let G,paused=false;
+let G,paused=true;
 
 // Vytvorí nový stav zmeny
 function newGame(){
-  G={packs:0,scrap:0,packed:0,done:0,t:0,nom:0,cells:DEF.map(d=>({
-    stock:d.comps.map(()=>10),loading:d.comps.map(()=>0),
-    store:d.comps.map(()=>200),coming:d.comps.map(()=>0),
+  G={packs:0,scrap:0,packed:0,done:0,t:0,nom:0,busy:0,cells:DEF.map((d,i)=>({
+    stock:set.cells[i].comps.map(c=>c.load),loading:d.comps.map(()=>0), // štart s jednou dávkou
+    store:set.cells[i].comps.map(c=>c.order),coming:d.comps.map(()=>0),
     buf:0,bad:0,prog:0,batch:null,fault:null,fix:0,calib:0}))};
 }
 
@@ -94,7 +118,7 @@ function step(i){
   if(!c.batch){
     // cyklus sa začne len s materiálom, dielmi z predošlej celly a miestom na výstupe
     const n=s.out;
-    if(c.stock.some(v=>v<n)||(prev&&prev.buf<n)||c.buf+n>Math.max(20,n*3))return;
+    if(c.stock.some(v=>v<n)||(prev&&prev.buf<n)||c.buf+n>Math.max(20,n*3,i<4?set.cells[i+1].out*3:0))return; // zásobník musí stačiť aj ďalšej celle
     c.stock=c.stock.map(v=>v-n);
     let bad=0;
     if(prev){
@@ -103,7 +127,7 @@ function step(i){
     }
     c.batch={n,bad};c.prog=0;
   }
-  if(Math.random()*100<s.fault){c.fault=DEF[i].faults[Math.floor(Math.random()*DEF[i].faults.length)];return}
+  if(Math.random()*100<LEVELS[s.level-1]){c.fault=DEF[i].faults[Math.floor(Math.random()*DEF[i].faults.length)];return}
   if(++c.prog<s.cycle)return;
   let {n,bad}=c.batch;
   for(let j=bad;j<n;j++)if(Math.random()*100<s.bad)bad++;
@@ -116,6 +140,9 @@ function step(i){
 // Cell 5 balí hotové diely z cell 4
 function tick(){
   if(paused)return;
+  // balenie palety dobehne aj po skončení zmeny
+  if(G.busy>0&&--G.busy===0){G.packed=Math.max(0,G.packed-set.pack);G.packs++;say('Paleta zabalená.')}
+  if(G.nom>=set.shift){draw();return}
   for(let i=4;i>=0;i--)step(i);
   // nominál: výroba bez porúch a prestojov
   const fill=set.cells.reduce((a,s)=>a+s.cycle,0); // čas, kým prvý diel prejde celou linkou
@@ -123,7 +150,7 @@ function tick(){
   else if(G.t>fill)G.nom+=1/tact();
   const last=G.cells[4];
   G.packed+=last.buf;G.done+=last.buf;last.buf=0;
-  while(G.packed>=set.pack){G.packed-=set.pack;G.packs++}
+  if(G.nom>=set.shift)say(`Koniec zmeny: ${G.done} z ${set.shift} ks.`);
   draw();
 }
 
@@ -137,24 +164,38 @@ function make(tag,cls,parent,fn){
 
 // Vykreslenie linky zvisle: cell 0 hore, cell 5 dole
 const views=DEF.map((d,i)=>{
-  const card=make('div','card',$('board'));
-  const info=make('button','info',card,()=>{
+  const station=make('div','station',$('board'));
+  const info=make('button','cell',station,()=>{
     const c=G.cells[i];
     if(!c.fault||c.fix)return;
-    c.fix=c.fault==='Výmena náradia'?6:4; // výmena náradia trvá dlhšie
-    if(c.fault.startsWith('Kalibrácia'))c.calib=0;
-    say('Cell '+i+': riešim '+c.fault.toLowerCase());draw();
+    walkTo(info,()=>{
+      if(!c.fault||c.fix)return;
+      c.fix=c.fault==='Výmena náradia'?6:4; // výmena náradia trvá dlhšie
+      if(c.fault.startsWith('Kalibrácia'))c.calib=0;
+      say('Cell '+i+': riešim '+c.fault.toLowerCase());
+    });
   });
-  const grid=make('div','grid',card);
-  const adds=d.comps.map((_,k)=>make('button','add',grid,()=>{
+  info.style.gridArea=i===0?'2 / 3':i===3?'1 / 3 / span 2':'1 / 3';
+  const adds=d.comps.map((_,k)=>make('button','add',station,e=>{
     const c=G.cells[i];
     if(c.loading[k])return;
     if(!c.store[k])return say('Sklad je prázdny, objednaj materiál v cell 5.');
-    c.loading[k]=set.cells[i].comps[k].time;draw();
+    walkTo(e.currentTarget,()=>{
+      if(!c.loading[k]&&c.store[k])c.loading[k]=set.cells[i].comps[k].time;
+    });
   }));
-  return {card,info,adds};
+  // umiestnenie tlačidiel podľa nákresu [stĺpec, riadok]
+  adds.forEach((b,k)=>{b.style.gridColumn=d.pos[k][0];b.style.gridRow=d.pos[k][1]});
+  return {info,adds};
 });
-const pack=make('div','card wait',$('board'));
+// Cell 5 leží dole vpravo, mimo hlavnej linky
+// Zabalenie palety trvá 8 s a operátor vtedy nemôže robiť nič iné
+const pack=make('button','cell wait',make('div','station',$('board')),()=>{
+  if(G.packed>=set.pack&&!G.busy)walkTo(pack,()=>{
+    if(G.packed>=set.pack){G.busy=8;say('Balím paletu, tlačidlá sú blokované.')}
+  });
+});
+pack.style.gridColumn='3';
 
 // Riadky skladu s tlačidlom objednávky pre každý komponent
 const orders=[];
@@ -169,41 +210,64 @@ function draw(){
     const s=set.cells[i],v=views[i];
     const empty=c.stock.some(n=>n<s.out),low=c.stock.some(n=>n<s.out*5);
     const state=c.fault?'err':low?'low':c.batch?'':'wait';
-    v.card.className='card '+state;
-    v.info.innerHTML=`<b>Cell ${i}: ${DEF[i].name}</b> (zásobník ${c.buf})<br>${c.fault?(c.fix?'Opravujem '+c.fix+' s':'<b>'+c.fault+'</b>, ťukni a oprav'):empty?'Chýba materiál':c.batch?'Vyrába':'Čaká'}`;
+    v.info.className='cell '+state;
+    v.info.disabled=G.busy>0;
+    v.info.innerHTML=`<b>Cell ${i}</b><br>${DEF[i].name}<br>Zásobník ${c.buf}<br>${c.fault?(c.fix?'Opravujem '+c.fix+' s':'<b>'+c.fault+'</b>, ťukni a oprav'):empty?'Chýba materiál':c.batch?'Vyrába':'Čaká'}`;
     v.adds.forEach((b,k)=>{
+      b.disabled=G.busy>0;
       b.className='add'+(c.loading[k]?' busy':c.stock[k]<s.out*5?' low':'');
       b.innerHTML=`<b>${DEF[i].comps[k]}</b><br>`+(c.loading[k]?'dopĺňam '+c.loading[k]+' s':c.stock[k]+' ks +');
     });
   });
-  pack.innerHTML=`<b>Cell 5</b><br>Balenie<br>V krabici: ${G.packed}/${set.pack}<br>Balenia: ${G.packs}`;
+  pack.innerHTML=`<b>Cell 5</b><br>${G.packed}/${set.pack} ks<br><b>${G.busy?'Balím '+G.busy+' s':'Zabaliť paletu'}</b><br>Zabalené: ${G.packs}`;
+  pack.disabled=G.busy>0||G.packed<set.pack;
+  pack.className='cell'+(pack.disabled?' wait':'');
   orders.forEach(({b,i,k,name})=>{
     const c=G.cells[i];
+    b.disabled=G.busy>0;
     b.textContent=`${name} (cell ${i}): ${c.store[k]} ks, ${c.coming[k]?'príde o '+c.coming[k]+' s':'objednať'}`;
   });
   $('actual').textContent=G.done+' ks';
-  $('nominal').textContent=Math.floor(G.nom+1e-9)+' ks'; // rezerva kvôli desatinným súčtom
-  $('score').textContent=`TT ${+tact().toFixed(2)} s/ks, balenia: ${G.packs}, nepodarky: ${G.scrap}`;
+  $('nominal').textContent=Math.min(set.shift,Math.floor(G.nom+1e-9))+' ks'; // rezerva kvôli desatinným súčtom
+  $('score').textContent=`TT ${+tact().toFixed(2)} s/ks, palety: ${G.packs}, nepodarky: ${G.scrap}`;
 }
 
 // Formulár nastavení; každá hodnota sa hneď uloží
-function field(parent,text,obj,key,min){
+function field(parent,text,obj,key,min,after){
   const l=document.createElement('label'),n=document.createElement('input');
   l.textContent=text;n.type='number';n.min=min;n.value=obj[key];
-  n.onchange=()=>{obj[key]=Math.max(min,Math.round(+n.value||0));n.value=obj[key];save();draw()};
+  n.onchange=()=>{obj[key]=Math.max(min,Math.round(+n.value||0));n.value=obj[key];save();if(after)after();draw()};
   l.append(n);parent.append(l);
+}
+// Výber úrovne poruchovosti
+function levelPick(parent,obj,after){
+  const l=make('label','',parent),s=document.createElement('select');
+  l.textContent='Poruchovosť (úroveň)';
+  LEVELS.forEach((p,k)=>s.add(new Option(`${k+1} (${p} %)`,k+1)));
+  s.value=obj.level;
+  s.onchange=()=>{obj.level=+s.value;save();if(after)after()};
+  l.append(s);
 }
 function buildSettings(){
   const root=$('settings');root.innerHTML='';
-  field(root,'Veľkosť balenia (ks)',set,'pack',1);
+  field(root,'Cieľ zmeny (ks)',set,'shift',1);
+  speedPick(root);
+  field(root,'Paleta (ks)',set,'pack',1);
   field(root,'Dodanie objednávky (s)',set,'delivery',1);
   field(root,'Kalibrácia po (ks)',set,'calib',1);
+  // Spoločná zmena pre všetky celly naraz
+  const all={...set.cells[0]},box=make('details','',root);
+  box.innerHTML='<summary><b>Všetky celly naraz</b></summary>';
+  const apply=key=>()=>{set.cells.forEach(s=>s[key]=all[key]);save();buildSettings();draw()};
+  field(box,'Ks na cyklus',all,'out',1,apply('out'));
+  field(box,'Trvanie cyklu (s)',all,'cycle',1,apply('cycle'));
+  levelPick(box,all,apply('level'));
   set.cells.forEach((s,i)=>{
     const d=document.createElement('details');
     d.innerHTML=`<summary>Cell ${i}: ${DEF[i].name}</summary>`;root.append(d);
     field(d,'Výstup dielov na cyklus',s,'out',1);
     field(d,'Čas cyklu (s)',s,'cycle',1);
-    field(d,'Poruchovosť (% za sekundu)',s,'fault',0);
+    levelPick(d,s);
     field(d,'Zlé diely (%)',s,'bad',0);
     s.comps.forEach((c,k)=>{
       const id=DEF[i].comps[k];
@@ -217,14 +281,75 @@ function buildSettings(){
 }
 
 $('pause').onclick=e=>{paused=!paused;e.target.textContent=paused?'Pokračovať':'Pauza'};
-$('reset').onclick=()=>{newGame();draw()};
+$('reset').onclick=()=>showStart();
 // Prepínanie kariet Linka, Sklad a Nastavenia
 document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('[data-tab]').forEach(o=>{o.classList.toggle('on',o===b);$(o.dataset.tab).hidden=o!==b});
   scrollTo(0,0);
 });
-newGame();buildSettings();draw();
+// Operátori na výber: meno a farba guličky
+const OPS=[['Adam','#2f7fd1'],['Boris','#d9731a'],['Cyril','#8a4fc4'],['Dana','#c93b78']];
+const ball=make('div','',$('board'));ball.id='ball';
+let queue=[],op={x:0,y:0},last=0;
+
+// Zaradí úlohu do poradia; vykoná sa až po príchode operátora
+function walkTo(el,run){
+  if(G.busy||queue.some(q=>q.el===el))return;
+  el.dataset.q=1;
+  queue.push({el,run,x:el.offsetLeft+el.offsetWidth/2,y:el.offsetTop+el.offsetHeight-8}); // spodok tlačidla, aby gulička nezakryla text
+}
+// Plynulý pohyb guličky k prvej úlohe v poradí
+function walk(now){
+  const dt=Math.min(0.1,(now-last)/1000),q=queue[0];last=now;
+  if(q&&!paused&&!G.busy&&G.nom<set.shift){
+    const dx=q.x-op.x,dy=q.y-op.y,len=Math.hypot(dx,dy),move=set.speed*dt;
+    if(len<=move){op={x:q.x,y:q.y};queue.shift();delete q.el.dataset.q;q.run();draw()}
+    else{op.x+=dx/len*move;op.y+=dy/len*move}
+  }
+  ball.style.transform=`translate(${op.x}px,${op.y}px)`;
+  requestAnimationFrame(walk);
+}
+
+// Výber rýchlosti chôdze
+function speedPick(parent){
+  const l=make('label','',parent),s=document.createElement('select');
+  l.textContent='Rýchlosť chôdze';
+  [['Pomalá',150],['Normálna',300],['Rýchla',600]].forEach(([t,v])=>s.add(new Option(t,v)));
+  s.value=set.speed;
+  s.onchange=()=>{set.speed=+s.value;save()};
+  l.append(s);
+}
+// Nastaví farbu a písmeno guličky podľa operátora
+function paintBall(){const [name,color]=OPS[set.op];ball.style.background=color;ball.textContent=name[0]}
+
+// Úvodná obrazovka: popis, výber operátora a rýchlosti
+function showStart(){
+  paused=true;$('pause').textContent='Pokračovať';
+  $('about').textContent=`Si operátor výrobnej linky. Vyrob ${set.shift} ks za zmenu a baľ palety po ${set.pack} ks.`;
+  const box=$('choose');box.innerHTML='';
+  const l=make('label','',box),s=document.createElement('select');
+  l.textContent='Operátor';
+  OPS.forEach(([name],k)=>s.add(new Option(name,k)));
+  s.value=set.op;
+  s.onchange=()=>{set.op=+s.value;save();paintBall()};
+  l.append(s);speedPick(box);
+  $('start').hidden=false;
+}
+// Spustí novú zmenu s operátorom na začiatku linky
+$('go').onclick=()=>{
+  queue.forEach(q=>delete q.el.dataset.q);queue=[];
+  newGame();paused=false;$('pause').textContent='Pauza';
+  $('start').hidden=true;document.querySelector('[data-tab=line]').click();
+  op={x:$('board').clientWidth/2,y:15};draw();
+};
+$('toConfig').onclick=()=>{$('start').hidden=true;document.querySelector('[data-tab=config]').click()};
+$('back').onclick=()=>showStart();
+
+newGame();buildSettings();draw();paintBall();showStart();requestAnimationFrame(walk);
 setInterval(tick,1000);
 </script>
+<!-- GoatCounter: počíta návštevy stránky pod kódom renestefanik -->
+<script data-goatcounter="https://renestefanik.goatcounter.com/count"
+        async src="https://gc.zgo.at/count.js"></script>
 </body>
 </html>
